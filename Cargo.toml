@@ -2,7 +2,7 @@
 name = "rex-search"
 version = "0.1.0"
 edition = "2024"
-description = "Search every Rex pane by what's on its screen, and go to it"
+description = "Search all your local Rex sessions and jump to a matching pane"
 license = "MIT"
 repository = "https://github.com/2ykwang/rex-search"
 publish = false

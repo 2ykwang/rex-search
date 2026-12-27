@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  ci:
+    if: github.repository == '2ykwang/rex-search' && github.event.created
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: ci
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --override
+      - run: make package
+      - name: Check that the packaged program has the version of the tag
+        run: |
+          tar -xzf target/rex-search-*.tar.gz -C "$RUNNER_TEMP"
+          test "$("$RUNNER_TEMP/rex-search" --version)" = "rex-search ${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.os }}
+          path: target/rex-search-*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+      - name: Check whether the release is new
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        with:
+          files: |
+            rex-search-aarch64-apple-darwin.tar.gz
+            rex-search-x86_64-apple-darwin.tar.gz
+          fail_on_unmatched_files: true
+          overwrite_files: false
+          # Generating the notes again would replace edits to them.
+          generate_release_notes: ${{ steps.release.outputs.new == 'true' }}
+
+  tap:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2ykwang/homebrew-2ykwang
+          persist-credentials: false
+      - name: Update the formula from the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" | ruby scripts/update-rex-search.rb
+      - name: Commit the formula to the tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          git diff --quiet HEAD -- rex-search.rb && exit 0
+          sha=$(git rev-parse HEAD:rex-search.rb)
+          content=$(base64 -w0 rex-search.rb)
+          gh api --method PUT repos/2ykwang/homebrew-2ykwang/contents/rex-search.rb --silent \
+            -f sha="$sha" -f content="$content" -f message="Update rex-search to $GITHUB_REF_NAME"

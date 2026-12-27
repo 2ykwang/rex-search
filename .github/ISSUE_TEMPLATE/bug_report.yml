@@ -1,0 +1,24 @@
+name: Bug report
+description: Report unexpected behavior or errors.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Fill in what you can. Leave out anything private that a pane shows.
+  - type: input
+    id: version
+    attributes:
+      label: rex-search version
+      placeholder: rex-search --version
+  - type: input
+    id: rex
+    attributes:
+      label: Rex version
+      placeholder: rex version
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the query and any error message.
+    validations:
+      required: true

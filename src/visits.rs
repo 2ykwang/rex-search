@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::{env, fs};
+use std::{env, fs, io};
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
@@ -43,6 +43,15 @@ impl Visits {
         fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
         fs::write(path, serde_json::to_vec(&self.0)?)?;
         Ok(())
+    }
+
+    /// Deletes the file and its folder.
+    pub fn delete() -> Result<()> {
+        let path = path()?;
+        match fs::remove_dir_all(path.parent().unwrap_or(&path)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
     }
 }
 

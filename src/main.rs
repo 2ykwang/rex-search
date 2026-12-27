@@ -1,4 +1,5 @@
 mod app;
+mod install;
 mod rex;
 mod screen;
 mod search;
@@ -26,7 +27,9 @@ const HELP: &str = "\
 Search every Rex pane by its title, its session and what's on its screen.
 
 Usage:
-  rex-search  Search the panes and go to one
+  rex-search            Search the panes and go to one
+  rex-search install    Add rex-search and its shortcut, Shift+Cmd+F, to Rex
+  rex-search uninstall  Take it out of Rex again
 
 Options:
   -h, --help     Print this help
@@ -43,6 +46,8 @@ fn main() -> ExitCode {
     let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
     let result = match arguments[..] {
         [] => search(),
+        ["install"] => install::install(),
+        ["uninstall"] => install::uninstall(),
         ["-h" | "--help"] => {
             print!("{HELP}");
             Ok(())

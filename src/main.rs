@@ -4,6 +4,7 @@ mod install;
 mod rex;
 mod screen;
 mod search;
+mod split;
 mod state;
 mod ui;
 mod visits;
@@ -24,6 +25,7 @@ use ratatui::crossterm::execute;
 use crate::app::{App, Entry};
 use crate::bookmarks::Bookmarks;
 use crate::rex::Pane;
+use crate::split::Split;
 use crate::visits::Visits;
 
 const HELP: &str = "\
@@ -131,6 +133,7 @@ fn run(terminal: &mut DefaultTerminal, messages: &Receiver<Message>) -> Result<(
     let mut app = App {
         loading: true,
         bookmarks: Bookmarks::load(),
+        split: Split::load(),
         ..App::default()
     };
     while !app.quit {

@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// Starts empty when there is no readable file.
+/// Returns the default when there is no readable file.
 pub fn load<T: DeserializeOwned + Default>(file: &str) -> T {
     let read = || -> Result<T> {
         let content = fs::read(folder()?.join(file))?;

@@ -14,6 +14,7 @@ use crate::bookmarks::Bookmarks;
 use crate::rex::{self, Pane};
 use crate::screen::{self, Line};
 use crate::search::Query;
+use crate::split::Split;
 use crate::visits::Visits;
 
 const SCROLL_LINES: isize = 3;
@@ -97,6 +98,10 @@ pub struct App {
     /// Where the list was last drawn, and the first row it showed.
     pub list_area: Rect,
     pub list_offset: usize,
+    pub preview_area: Rect,
+    pub split: Split,
+    /// Whether the divider between the list and the preview is being dragged.
+    pub dragging: bool,
     /// Rows scrolled from where the preview starts.
     pub scroll: isize,
     pub page: usize,
@@ -216,10 +221,17 @@ impl App {
 
     /// A click selects a pane, and a click on the selected pane goes to it.
     fn handle_mouse(&mut self, mouse: MouseEvent) {
-        let over_list = self
-            .list_area
-            .contains(Position::new(mouse.column, mouse.row));
+        let position = Position::new(mouse.column, mouse.row);
+        let over_list = self.list_area.contains(position);
         match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) if self.divider().contains(position) => {
+                self.dragging = true;
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.dragging => self.move_divider(position),
+            MouseEventKind::Up(MouseButton::Left) if self.dragging => {
+                self.dragging = false;
+                self.split.save();
+            }
             MouseEventKind::Down(MouseButton::Left) if over_list => {
                 let index = self.list_offset + usize::from(mouse.row - self.list_area.y);
                 if let Some(Item::Bookmarks(_)) = self.items.get(index) {
@@ -236,6 +248,32 @@ impl App {
             MouseEventKind::ScrollUp => self.scroll -= SCROLL_LINES,
             MouseEventKind::ScrollDown => self.scroll += SCROLL_LINES,
             _ => {}
+        }
+    }
+
+    /// Whether the preview is under the list instead of beside it.
+    pub fn is_stacked(&self) -> bool {
+        self.preview_area.y > self.list_area.y
+    }
+
+    /// The side of the preview that is next to the list.
+    pub fn divider(&self) -> Rect {
+        let mut divider = self.preview_area;
+        if self.is_stacked() {
+            divider.height = 1;
+        } else {
+            divider.width = 1;
+        }
+        divider
+    }
+
+    fn move_divider(&mut self, to: Position) {
+        let area = self.list_area.union(self.preview_area);
+        let share = |part: u16, whole: u16| f32::from(part) / f32::from(whole);
+        if self.is_stacked() {
+            self.split.height = share(to.y.saturating_sub(area.y), area.height);
+        } else {
+            self.split.width = share(to.x.saturating_sub(area.x), area.width);
         }
     }
 

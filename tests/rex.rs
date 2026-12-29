@@ -105,6 +105,18 @@ impl Rex {
         })
     }
 
+    /// Waits until the list has just these rows, given by how they start.
+    fn wait_for_list(&self, session: &str, search: &str, list: &[&str]) -> Result<()> {
+        wait_for(&list.join(","), || {
+            let screen = self.run(&["capture", "-s", session, "-b", search])?;
+            let rows = screen.lines().skip(3);
+            let rows: Vec<_> = rows.take_while(|row| !row.starts_with('╭')).collect();
+            let mut pairs = rows.iter().zip(list);
+            let same = rows.len() == list.len() && pairs.all(|(row, start)| row.starts_with(start));
+            Ok(same.then_some(()))
+        })
+    }
+
     /// The keys that open the search.
     fn shortcuts(&self) -> Result<Vec<Value>> {
         let keymap = self.json(&["keymap", "--json"])?;
@@ -528,16 +540,7 @@ fn keeps_bookmarks_until_the_pane_closes() -> Result<()> {
         rex.run(&[&["send-key", "-s", &home, "-b", search], keys].concat())
     };
     let send = |search: &str, text: &str| rex.run(&["send", "-s", &home, "-b", search, text]);
-    let wait_for_list = |search: &str, list: &[&str]| {
-        wait_for(&list.join(","), || {
-            let screen = rex.run(&["capture", "-s", &home, "-b", search])?;
-            let rows = screen.lines().skip(3);
-            let rows: Vec<_> = rows.take_while(|row| !row.starts_with('╭')).collect();
-            let mut pairs = rows.iter().zip(list);
-            let same = rows.len() == list.len() && pairs.all(|(row, start)| row.starts_with(start));
-            Ok(same.then_some(()))
-        })
-    };
+    let wait_for_list = |search: &str, list: &[&str]| rex.wait_for_list(&home, search, list);
 
     // Cmd+B and Ctrl+U while the Korean input method is on.
     let korean_cmd_b = format!("\u{1b}[{};9u", u32::from('ㅠ'));
@@ -586,6 +589,32 @@ fn keeps_bookmarks_until_the_pane_closes() -> Result<()> {
     wait_for_list(&search, &[" ▸ Bookmarks  1", " ▪ home", " ▪ docs"])?;
     press(&search, &["enter"])?;
     wait_for_list(&search, &api)
+}
+
+#[test]
+fn keeps_the_size_that_the_list_is_dragged_to() -> Result<()> {
+    let rex = Rex::start()?;
+    rex.rex_search("install")?;
+    let home = rex.session("home", "")?;
+    for label in ["api", "web", "docs"] {
+        rex.session(label, "")?;
+    }
+    let open = || {
+        rex.press(&home)?;
+        rex.open_search(&home)?.context("no search")
+    };
+
+    let search = open()?;
+    rex.wait_for_list(&home, &search, &[" ▪ home", " ▪ api", " ▪ web", " ▪ docs"])?;
+    // Presses the divider under the list, moves it up by two rows and lets go.
+    let drag = "\u{1b}[<0;9;8M\u{1b}[<32;9;6M\u{1b}[<0;9;6m";
+    rex.run(&["send", "-s", &home, "-b", &search, drag])?;
+    let shorter = [" ▪ home", " ▪ api"];
+    rex.wait_for_list(&home, &search, &shorter)?;
+    rex.press(&home)?;
+
+    let search = open()?;
+    rex.wait_for_list(&home, &search, &shorter)
 }
 
 #[test]

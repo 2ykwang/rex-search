@@ -35,6 +35,10 @@ const HIT: Style = Style::new()
     .bg(Color::Rgb(245, 197, 66));
 /// Below this width, the preview goes under the list instead of beside it.
 const SIDE_BY_SIDE_WIDTH: u16 = 110;
+/// The list and the preview are at least this wide when they are side by side.
+const MIN_WIDTH: u16 = 40;
+/// Enough for the border and the header of the preview, and a row of the pane.
+const MIN_PREVIEW_HEIGHT: u16 = 6;
 const STATUS_WIDTH: usize = 7;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -45,18 +49,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Constraint::Length(footer.len() as u16),
     ])
     .areas(frame.area());
+    let part = |whole: u16, share: f32| (f32::from(whole) * share).round() as u16;
     // A terminal cell is about twice as tall as it is wide.
     let portrait = body.width < body.height * 2;
     let [list, preview] = if portrait || body.width < SIDE_BY_SIDE_WIDTH {
-        let rows = (app.items.len() as u16).clamp(1, (body.height * 3 / 10).max(1));
+        let room = body.height.saturating_sub(MIN_PREVIEW_HEIGHT);
+        let most = part(body.height, app.split.height).min(room).max(1);
+        let rows = (app.items.len() as u16).clamp(1, most);
         Layout::vertical([Constraint::Length(rows), Constraint::Fill(1)]).areas(body)
     } else {
-        Layout::horizontal([Constraint::Percentage(42), Constraint::Fill(1)]).areas(body)
+        let columns = part(body.width, app.split.width).clamp(MIN_WIDTH, body.width - MIN_WIDTH);
+        Layout::horizontal([Constraint::Length(columns), Constraint::Fill(1)]).areas(body)
     };
 
     draw_input(frame, app, input);
     draw_list(frame, app, list);
     draw_preview(frame, app, preview);
+    draw_grip(frame, app);
     frame.render_widget(Paragraph::new(footer), bottom);
 }
 
@@ -218,6 +227,19 @@ fn mark(app: &App, entry: &Entry) -> Span<'static> {
     }
 }
 
+/// Shows that the divider can be dragged.
+fn draw_grip(frame: &mut Frame, app: &App) {
+    // A cell is taller than it is wide, so half of one is too thick across the screen.
+    let grip = if app.is_stacked() {
+        "🬋".repeat(8)
+    } else {
+        "▐\n".repeat(5)
+    };
+    let area = app.divider();
+    let middle = area.centered(Constraint::Length(8), Constraint::Length(5));
+    frame.render_widget(Paragraph::new(grip).fg(GRAY), middle);
+}
+
 fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -225,6 +247,7 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    app.preview_area = area;
 
     let Some((entry, found)) = app.selected() else {
         return;
@@ -577,7 +600,9 @@ mod tests {
     use anyhow::Result;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
 
     use super::*;
     use crate::rex::Pane;
@@ -721,6 +746,35 @@ mod tests {
             &[(KeyCode::PageDown, KeyModifiers::NONE)],
             "line 96"
         )?);
+        Ok(())
+    }
+
+    #[test]
+    fn moves_the_divider_to_where_it_is_dragged() -> Result<()> {
+        let entry = |_| Entry::new(Pane::default(), None);
+        let mut app = App::default();
+        app.set_entries((0..50).map(entry).collect());
+        let mouse = |kind, Position { x, y }| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let mut drag = |width, height, to| -> Result<Rect> {
+            screen(&mut app, width, height)?;
+            let divider = app.divider().as_position();
+            app.handle(mouse(MouseEventKind::Down(MouseButton::Left), divider));
+            app.handle(mouse(MouseEventKind::Drag(MouseButton::Left), to));
+            screen(&mut app, width, height)?;
+            Ok(app.preview_area)
+        };
+        assert_eq!(drag(150, 40, Position::new(90, 20))?.x, 90);
+        assert_eq!(drag(150, 40, Position::new(3, 20))?.x, MIN_WIDTH);
+        assert_eq!(drag(80, 40, Position::new(20, 25))?.y, 25);
+        let preview = drag(80, 40, Position::new(20, 39))?;
+        assert_eq!(preview.height, MIN_PREVIEW_HEIGHT);
         Ok(())
     }
 

@@ -13,4 +13,4 @@ Bug reports and small fixes are welcome.
 - Say what changed and why.
 - Run `make check`.
 
-The [development guide](docs/development.md) describes how to build, test and try a change, and how the program works.
+The [development guide](docs/development.md) describes how to build, test and try a change.

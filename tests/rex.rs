@@ -349,9 +349,9 @@ fn finds_a_pane_by_its_screen_and_goes_to_it() -> Result<()> {
     let home = rex.session("home", "")?;
 
     let search = rex.search_from_app(&home, true)?;
-    rex.wait_for_text(&home, &search, "4/4")?;
+    rex.query(&home, &search, "redis", "1/4")?;
     // The keys arrive together, so Enter has to wait for the search.
-    rex.run(&["send", "-s", &home, "-b", &search, "timed redis\r"])?;
+    rex.run(&["send", "-s", &home, "-b", &search, "\u{15}timed redis\r"])?;
     wait_for("the search to close", || {
         Ok((rex.blocks(&home)?.len() == 1).then_some(()))
     })?;
@@ -489,6 +489,27 @@ fn searches_all_that_a_pane_has_shown() -> Result<()> {
     rex.query(&home, &search, "older", "0/5")?;
     rex.query(&home, &search, "agent", "1/5")?;
     rex.wait_for_text(&home, &search, "blocked")
+}
+
+#[test]
+fn lists_unvisited_panes_in_the_order_of_their_sessions() -> Result<()> {
+    let rex = Rex::start()?;
+    rex.rex_search("install")?;
+    let home = rex.session("home", "")?;
+    let others = ["api", "web", "logs", "docs", "tests"];
+    for label in others {
+        rex.session(label, "")?;
+    }
+    rex.press(&home)?;
+    let search = rex.open_search(&home)?.context("no search")?;
+    rex.wait_for_text(&home, &search, "6/6")?;
+    let screen = rex.run(&["capture", "-s", &home, "-b", &search])?;
+    let rows = screen.lines().filter_map(|line| line.strip_prefix(" ▪ "));
+    let listed: Vec<_> = rows.filter_map(|row| row.split(' ').next()).collect();
+    // The pane that the search was opened from comes first.
+    assert_eq!(listed[0], "home");
+    assert_eq!(listed[1..], others);
+    Ok(())
 }
 
 #[test]

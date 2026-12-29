@@ -8,7 +8,7 @@ mod visits;
 
 use std::io::stdout;
 use std::process::ExitCode;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::{env, iter, thread};
 
 use anyhow::Result;
@@ -18,9 +18,9 @@ use ratatui::crossterm::event::{
     Event,
 };
 use ratatui::crossterm::execute;
-use rayon::prelude::*;
 
 use crate::app::{App, Entry};
+use crate::rex::Pane;
 use crate::visits::Visits;
 
 const HELP: &str = "\
@@ -37,7 +37,9 @@ Options:
 ";
 
 enum Message {
-    Loaded(Result<Vec<Entry>>),
+    Panes(Vec<Entry>),
+    Screen(Box<Entry>),
+    Loaded(Result<()>),
     Input(Event),
 }
 
@@ -74,7 +76,7 @@ fn search() -> Result<()> {
     let (sender, messages) = mpsc::channel();
     let loader = sender.clone();
     // Nobody receives the messages once the program is quitting.
-    thread::spawn(move || loader.send(Message::Loaded(load())));
+    thread::spawn(move || loader.send(Message::Loaded(load(&loader))));
 
     let mut terminal = ratatui::try_init()?;
     execute!(stdout(), EnableBracketedPaste, EnableMouseCapture)?;
@@ -91,34 +93,51 @@ fn search() -> Result<()> {
     result
 }
 
-fn load() -> Result<Vec<Entry>> {
+fn load(sender: &Sender<Message>) -> Result<()> {
     // The shortcut names the pane that it was pressed in.
     let visits = match env::var("REX_SEARCH_FROM") {
         Ok(block_id) => Visits::record(&block_id),
         Err(_) => Visits::load(),
     };
-    let entries = rex::panes()?.into_par_iter().map(|pane| {
+    let entry = |pane: Pane| {
         let last_visit = visits.last(&pane.block_id);
         Entry::new(pane, last_visit)
-    });
-    Ok(entries.collect())
+    };
+    rex::read_panes(
+        |panes| {
+            let entries = panes.into_iter().map(entry).collect();
+            Ok(sender.send(Message::Panes(entries))?)
+        },
+        |pane| Ok(sender.send(Message::Screen(Box::new(entry(pane))))?),
+    )
 }
 
 fn run(terminal: &mut DefaultTerminal, messages: &Receiver<Message>) -> Result<()> {
-    let mut app = App::default();
+    let mut app = App {
+        loading: true,
+        ..App::default()
+    };
     while !app.quit {
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
         let Ok(message) = messages.recv() else {
             break;
         };
-        // Draw once for everything that has arrived.
+        // Search and draw once for everything that has arrived.
+        let mut screens = Vec::new();
         for message in iter::once(message).chain(messages.try_iter()) {
             match message {
-                Message::Loaded(Ok(entries)) => app.set_entries(entries),
-                Message::Loaded(Err(error)) => app.error = Some(format!("{error:#}")),
+                Message::Panes(entries) => app.set_entries(entries),
+                Message::Screen(entry) => screens.push(*entry),
+                Message::Loaded(result) => {
+                    app.loading = false;
+                    if let Err(error) = result {
+                        app.error = Some(format!("{error:#}"));
+                    }
+                }
                 Message::Input(event) => app.handle(event),
             }
         }
+        app.add_screens(screens);
     }
     Ok(())
 }

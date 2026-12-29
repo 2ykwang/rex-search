@@ -76,6 +76,8 @@ pub struct Found {
 #[derive(Default)]
 pub struct App {
     pub entries: Option<Vec<Entry>>,
+    /// Whether some of the screens haven't been read yet.
+    pub loading: bool,
     pub query: String,
     pub regex: Option<Regex>,
     pub found: Vec<Found>,
@@ -98,6 +100,32 @@ impl App {
         entries.sort_by_key(|entry| Reverse(entry.last_active));
         self.entries = Some(entries);
         self.search();
+        self.select(0);
+    }
+
+    pub fn add_screens(&mut self, loaded: Vec<Entry>) {
+        if loaded.is_empty() {
+            return;
+        }
+        for new in loaded {
+            let mut entries = self.entries.iter_mut().flatten();
+            if let Some(entry) = entries.find(|old| old.pane.block_id == new.pane.block_id) {
+                *entry = new;
+            }
+        }
+
+        let before = self.found.get(self.selected).map(|found| found.entry);
+        self.search();
+        let now = self
+            .found
+            .iter()
+            .position(|found| Some(found.entry) == before);
+        if self.selected > 0 {
+            // Stay on the pane that the user went to.
+            self.selected = now.unwrap_or(0);
+        } else if now != Some(0) {
+            self.select(0);
+        }
     }
 
     pub fn selected(&self) -> Option<(&Entry, &Found)> {
@@ -157,6 +185,7 @@ impl App {
     fn edit(&mut self, change: impl FnOnce(&mut String)) {
         change(&mut self.query);
         self.search();
+        self.select(0);
     }
 
     /// A click selects a pane, and a click on the selected pane goes to it.
@@ -226,7 +255,6 @@ impl App {
         } else {
             Vec::new()
         };
-        self.select(0);
     }
 }
 
@@ -321,6 +349,35 @@ mod tests {
             ["Empty the cart", "web", "shop", "cargo test"]
         );
         Ok(())
+    }
+
+    #[test]
+    fn keeps_the_place_of_the_user_when_screens_arrive() {
+        let entry = |title: &str, screen: &str| {
+            let pane = Pane {
+                block_id: title.to_owned(),
+                title: title.to_owned(),
+                screen: screen.to_owned(),
+                ..Pane::default()
+            };
+            Entry::new(pane, None)
+        };
+        let selected = |app: &App| app.selected().map(|(entry, _)| entry.title().to_owned());
+        let mut app = App::default();
+        let titles = ["cargo test", "shop", "web"];
+        app.set_entries(titles.map(|title| entry(title, "")).into());
+        app.handle(Event::Paste("cart".to_owned()));
+        assert_eq!(selected(&app).as_deref(), Some("cargo test"));
+
+        // A better match becomes the first, which is still the selected one.
+        app.add_screens(vec![entry("web", "GET /cart")]);
+        assert_eq!(selected(&app).as_deref(), Some("web"));
+
+        app.handle(Event::Key(KeyEvent::from(KeyCode::Down)));
+        app.handle(Event::Key(KeyEvent::from(KeyCode::Tab)));
+        app.add_screens(vec![entry("shop", "/cart/page")]);
+        assert_eq!(selected(&app).as_deref(), Some("cargo test"));
+        assert!(app.selected == 2 && app.switched);
     }
 
     #[test]

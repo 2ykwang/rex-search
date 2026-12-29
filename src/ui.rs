@@ -96,6 +96,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         None if app.error.is_some() => Some(""),
         None => Some(" Loading…"),
         Some(entries) if entries.is_empty() => Some(" There are no other panes"),
+        Some(_) if app.found.is_empty() && app.loading => Some(" Loading…"),
         Some(_) if app.found.is_empty() => Some(" No matches"),
         Some(_) => None,
     };
@@ -636,8 +637,11 @@ mod tests {
 
     #[test]
     fn says_when_nothing_matches() -> Result<()> {
-        assert!(screen(&mut app("missing"), 80, 24)?.contains("No matches"));
         assert!(screen(&mut app("redis"), 80, 24)?.contains("1/1"));
+        let mut app = app("missing");
+        assert!(screen(&mut app, 80, 24)?.contains("No matches"));
+        app.loading = true;
+        assert!(screen(&mut app, 80, 24)?.contains("Loading"));
         Ok(())
     }
 

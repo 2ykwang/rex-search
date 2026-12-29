@@ -2,7 +2,7 @@
 
 Search all your local Rex sessions and jump to a matching pane.
 
-![Browsing the panes, scrolling up a log, searching every pane for "idempotency", and going to the coding agent that fixed double charges](docs/demo.gif)
+![Browsing the panes, bookmarking a log, searching every pane for "dropped", and going to lazygit to see the fix](docs/demo.gif)
 
 ## Installation
 

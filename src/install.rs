@@ -9,7 +9,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::rex;
-use crate::visits::Visits;
+use crate::state;
 
 /// The Lua module that defines the action and its shortcut.
 const MODULE: &str = include_str!("plugin.lua");
@@ -122,7 +122,7 @@ pub fn uninstall() -> Result<()> {
         }
         _ => {}
     }
-    Visits::delete()?;
+    state::delete()?;
     reload()?;
     println!("Removed rex-search from {file}.");
     Ok(())

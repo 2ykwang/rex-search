@@ -513,6 +513,82 @@ fn lists_unvisited_panes_in_the_order_of_their_sessions() -> Result<()> {
 }
 
 #[test]
+fn keeps_bookmarks_until_the_pane_closes() -> Result<()> {
+    let rex = Rex::start()?;
+    rex.rex_search("install")?;
+    let home = rex.session("home", "")?;
+    for label in ["api", "web", "docs"] {
+        rex.session(label, "")?;
+    }
+    let open = || {
+        rex.press(&home)?;
+        rex.open_search(&home)?.context("no search")
+    };
+    let press = |search: &str, keys: &[&str]| {
+        rex.run(&[&["send-key", "-s", &home, "-b", search], keys].concat())
+    };
+    let send = |search: &str, text: &str| rex.run(&["send", "-s", &home, "-b", search, text]);
+    let wait_for_list = |search: &str, list: &[&str]| {
+        wait_for(&list.join(","), || {
+            let screen = rex.run(&["capture", "-s", &home, "-b", search])?;
+            let rows = screen.lines().skip(3);
+            let rows: Vec<_> = rows.take_while(|row| !row.starts_with('╭')).collect();
+            let mut pairs = rows.iter().zip(list);
+            let same = rows.len() == list.len() && pairs.all(|(row, start)| row.starts_with(start));
+            Ok(same.then_some(()))
+        })
+    };
+
+    // Cmd+B and Ctrl+U while the Korean input method is on.
+    let korean_cmd_b = format!("\u{1b}[{};9u", u32::from('ㅠ'));
+    let korean_ctrl_u = format!("\u{1b}[{};5u", u32::from('ㅕ'));
+
+    let search = open()?;
+    wait_for_list(&search, &[" ▪ home", " ▪ api", " ▪ web", " ▪ docs"])?;
+    rex.query(&home, &search, "web", "1/4")?;
+    send(&search, &korean_cmd_b)?;
+    wait_for_list(&search, &[" ★ web"])?;
+    send(&search, &korean_ctrl_u)?;
+    let collapsed = [" ▸ Bookmarks  1", " ▪ home", " ▪ api", " ▪ docs"];
+    wait_for_list(&search, &collapsed)?;
+    rex.press(&home)?;
+
+    let search = open()?;
+    wait_for_list(&search, &collapsed)?;
+    press(&search, &["down", "cmd+b"])?;
+    let both = [
+        " ▾ Bookmarks  2",
+        "   ▪ api",
+        "   ▪ web",
+        " ▪ home",
+        " ▪ docs",
+    ];
+    wait_for_list(&search, &both)?;
+    press(&search, &["cmd+b"])?;
+    let web = [
+        " ▾ Bookmarks  1",
+        "   ▪ web",
+        " ▪ home",
+        " ▪ api",
+        " ▪ docs",
+    ];
+    wait_for_list(&search, &web)?;
+    // The same pane is still selected.
+    press(&search, &["cmd+b"])?;
+    wait_for_list(&search, &both)?;
+    rex.press(&home)?;
+
+    rex.run(&["session", "kill", "web"])?;
+    let search = open()?;
+    let api = [" ▾ Bookmarks  1", "   ▪ api", " ▪ home", " ▪ docs"];
+    wait_for_list(&search, &api)?;
+    send(&search, "\u{1b}[<0;9;4M")?;
+    wait_for_list(&search, &[" ▸ Bookmarks  1", " ▪ home", " ▪ docs"])?;
+    press(&search, &["enter"])?;
+    wait_for_list(&search, &api)
+}
+
+#[test]
 fn goes_to_the_pane_that_is_clicked_twice() -> Result<()> {
     let mut rex = Rex::start()?;
     rex.rex_search("install")?;

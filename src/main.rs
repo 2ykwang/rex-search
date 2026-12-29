@@ -1,8 +1,10 @@
 mod app;
+mod bookmarks;
 mod install;
 mod rex;
 mod screen;
 mod search;
+mod state;
 mod ui;
 mod visits;
 
@@ -15,11 +17,12 @@ use anyhow::Result;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event,
+    Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 
 use crate::app::{App, Entry};
+use crate::bookmarks::Bookmarks;
 use crate::rex::Pane;
 use crate::visits::Visits;
 
@@ -79,7 +82,14 @@ fn search() -> Result<()> {
     thread::spawn(move || loader.send(Message::Loaded(load(&loader))));
 
     let mut terminal = ratatui::try_init()?;
-    execute!(stdout(), EnableBracketedPaste, EnableMouseCapture)?;
+    // A terminal only sends keys with Cmd to programs that ask for them this way.
+    let keyboard = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+    execute!(
+        stdout(),
+        EnableBracketedPaste,
+        EnableMouseCapture,
+        PushKeyboardEnhancementFlags(keyboard)
+    )?;
     thread::spawn(move || {
         while let Ok(event) = event::read() {
             if sender.send(Message::Input(event)).is_err() {
@@ -88,7 +98,12 @@ fn search() -> Result<()> {
         }
     });
     let result = run(&mut terminal, &messages);
-    execute!(stdout(), DisableMouseCapture, DisableBracketedPaste)?;
+    execute!(
+        stdout(),
+        PopKeyboardEnhancementFlags,
+        DisableMouseCapture,
+        DisableBracketedPaste
+    )?;
     ratatui::restore();
     result
 }
@@ -115,6 +130,7 @@ fn load(sender: &Sender<Message>) -> Result<()> {
 fn run(terminal: &mut DefaultTerminal, messages: &Receiver<Message>) -> Result<()> {
     let mut app = App {
         loading: true,
+        bookmarks: Bookmarks::load(),
         ..App::default()
     };
     while !app.quit {

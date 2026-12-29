@@ -12,7 +12,7 @@ use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Entry, Found};
+use crate::app::{App, Entry, Found, Item};
 use crate::rex::{State, Status};
 use crate::screen;
 use crate::search::{self, MAX_HITS};
@@ -48,7 +48,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // A terminal cell is about twice as tall as it is wide.
     let portrait = body.width < body.height * 2;
     let [list, preview] = if portrait || body.width < SIDE_BY_SIDE_WIDTH {
-        let rows = (app.found.len() as u16).clamp(1, (body.height * 3 / 10).max(1));
+        let rows = (app.items.len() as u16).clamp(1, (body.height * 3 / 10).max(1));
         Layout::vertical([Constraint::Length(rows), Constraint::Fill(1)]).areas(body)
     } else {
         Layout::horizontal([Constraint::Percentage(42), Constraint::Fill(1)]).areas(body)
@@ -69,7 +69,8 @@ fn draw_input(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(block, area);
 
     let count = match &app.entries {
-        Some(entries) => format!("  {}/{}", app.found.len(), entries.len()),
+        Some(entries) if app.is_browsing() => format!("  {0}/{0}", entries.len()),
+        Some(entries) => format!("  {}/{}", app.items.len(), entries.len()),
         None => String::new(),
     };
     let [query, right] = Layout::horizontal([
@@ -96,8 +97,8 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         None if app.error.is_some() => Some(""),
         None => Some(" Loading…"),
         Some(entries) if entries.is_empty() => Some(" There are no other panes"),
-        Some(_) if app.found.is_empty() && app.loading => Some(" Loading…"),
-        Some(_) if app.found.is_empty() => Some(" No matches"),
+        Some(_) if app.items.is_empty() && app.loading => Some(" Loading…"),
+        Some(_) if app.items.is_empty() => Some(" No matches"),
         Some(_) => None,
     };
     if let Some(message) = empty {
@@ -105,8 +106,14 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let entries = app.entries.as_deref().unwrap_or_default();
-    let items = app.found.iter().enumerate().map(|(index, found)| {
-        let mut line = list_line(&entries[found.entry], found, area.width as usize);
+    let items = app.items.iter().enumerate().map(|(index, item)| {
+        let mut line = match item {
+            Item::Bookmarks(count) => bookmarks_line(*count, app.bookmarks.expanded),
+            Item::Pane(found) => {
+                let entry = &entries[found.entry];
+                list_line(entry, found, mark(app, entry), area.width as usize)
+            }
+        };
         if index != app.selected {
             return ListItem::new(line);
         }
@@ -124,7 +131,16 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     app.list_area = area;
 }
 
-fn list_line(entry: &Entry, found: &Found, width: usize) -> Line<'static> {
+fn bookmarks_line(count: usize, expanded: bool) -> Line<'static> {
+    let arrow = if expanded { " ▾ " } else { " ▸ " };
+    Line::from(vec![
+        arrow.fg(GRAY),
+        "Bookmarks".bold(),
+        format!("  {count}").fg(GRAY),
+    ])
+}
+
+fn list_line(entry: &Entry, found: &Found, mark: Span<'static>, width: usize) -> Line<'static> {
     let count = match found.hits.len() {
         0 => String::new(),
         MAX_HITS => format!("{MAX_HITS}+"),
@@ -140,7 +156,6 @@ fn list_line(entry: &Entry, found: &Found, width: usize) -> Line<'static> {
     let program = truncate(entry.program(), 7);
     let right = format!(" {program:<7}{count:>5}  {status_gap}");
 
-    let mark = mark(entry);
     let room = width.saturating_sub(mark.width() + right.width() + status.width() + 1);
     let [title_letters, session_letters] = &found.letters;
     let mut names = name_spans(entry.title(), title_letters, room, Style::new().bold());
@@ -186,12 +201,20 @@ fn name_spans(name: &str, letters: &[usize], width: usize, style: Style) -> Vec<
     spans
 }
 
-fn mark(entry: &Entry) -> Span<'static> {
-    match entry.program() {
+fn mark(app: &App, entry: &Entry) -> Span<'static> {
+    let mark = match entry.program() {
         "claude" => " ✻ ".fg(ORANGE),
         "codex" => " ◆ ".fg(TEAL),
         "pi" => " π ".fg(PURPLE),
         _ => " ▪ ".fg(GRAY),
+    };
+    if !app.is_bookmarked(entry) {
+        mark
+    } else if app.is_browsing() {
+        // Below the row that stands for the bookmarks.
+        Span::styled(format!("  {}", mark.content), mark.style)
+    } else {
+        Span::styled(" ★ ", mark.style)
     }
 }
 
@@ -418,12 +441,21 @@ fn footer(app: &App, width: usize) -> Vec<Line<'static>> {
             .map(|row| Line::from(format!(" {}", &error[row])).fg(RED))
             .collect();
     }
-    let mut hints = vec![
-        ("↑↓", "select"),
-        ("enter", "go"),
-        ("esc", "close"),
-        ("shift+↑↓", "scroll"),
-    ];
+    let enter = match app.items.get(app.selected) {
+        Some(Item::Bookmarks(_)) if app.bookmarks.expanded => "collapse",
+        Some(Item::Bookmarks(_)) => "expand",
+        _ => "go",
+    };
+    let mut hints = vec![("↑↓", "select"), ("enter", enter)];
+    if let Some((entry, _)) = app.selected() {
+        let bookmark = if app.is_bookmarked(entry) {
+            "unbookmark"
+        } else {
+            "bookmark"
+        };
+        hints.push(("cmd+b", bookmark));
+    }
+    hints.extend([("esc", "close"), ("shift+↑↓", "scroll")]);
     if let Some((_, found)) = app.selected()
         && !found.hits.is_empty()
     {
@@ -694,8 +726,8 @@ mod tests {
 
     #[test]
     fn leaves_out_hints_that_do_not_fit() -> Result<()> {
-        assert!(screen(&mut app("redis"), 62, 24)?.contains("tab matches"));
-        assert!(!screen(&mut app("redis"), 61, 24)?.contains("tab"));
+        assert!(screen(&mut app("redis"), 78, 24)?.contains("tab matches"));
+        assert!(!screen(&mut app("redis"), 77, 24)?.contains("tab"));
         Ok(())
     }
 

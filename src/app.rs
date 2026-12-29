@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use regex::Regex;
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
+use crate::bookmarks::Bookmarks;
 use crate::rex::{self, Pane};
 use crate::screen::{self, Line};
 use crate::search::Query;
@@ -73,6 +74,13 @@ pub struct Found {
     rank: (Reverse<usize>, u32),
 }
 
+/// A row of the list.
+pub enum Item {
+    /// Stands for this many panes, which come after it when it is expanded.
+    Bookmarks(usize),
+    Pane(Found),
+}
+
 #[derive(Default)]
 pub struct App {
     pub entries: Option<Vec<Entry>>,
@@ -80,8 +88,9 @@ pub struct App {
     pub loading: bool,
     pub query: String,
     pub regex: Option<Regex>,
-    pub found: Vec<Found>,
+    pub items: Vec<Item>,
     pub selected: usize,
+    pub bookmarks: Bookmarks,
     /// Whether to preview the screen instead of the excerpts, or the other way
     /// around, for the selected pane.
     pub switched: bool,
@@ -100,7 +109,7 @@ impl App {
         entries.sort_by_key(|entry| Reverse(entry.last_active));
         self.entries = Some(entries);
         self.search();
-        self.select(0);
+        self.select_first_pane();
     }
 
     pub fn add_screens(&mut self, loaded: Vec<Entry>) {
@@ -114,12 +123,9 @@ impl App {
             }
         }
 
-        let before = self.found.get(self.selected).map(|found| found.entry);
+        let before = self.selected().map(|(_, found)| found.entry);
         self.search();
-        let now = self
-            .found
-            .iter()
-            .position(|found| Some(found.entry) == before);
+        let now = before.and_then(|entry| self.row_of(entry));
         if self.selected > 0 {
             // Stay on the pane that the user went to.
             self.selected = now.unwrap_or(0);
@@ -129,8 +135,23 @@ impl App {
     }
 
     pub fn selected(&self) -> Option<(&Entry, &Found)> {
-        let found = self.found.get(self.selected)?;
+        let Item::Pane(found) = self.items.get(self.selected)? else {
+            return None;
+        };
         Some((&self.entries.as_ref()?[found.entry], found))
+    }
+
+    fn row_of(&self, entry: usize) -> Option<usize> {
+        let mut items = self.items.iter();
+        items.position(|item| matches!(item, Item::Pane(found) if found.entry == entry))
+    }
+
+    pub fn is_bookmarked(&self, entry: &Entry) -> bool {
+        self.bookmarks.panes.contains(&entry.pane.block_id)
+    }
+
+    pub fn is_browsing(&self) -> bool {
+        self.query.trim().is_empty()
     }
 
     /// Previews the screen when it shows a match, and otherwise the excerpts.
@@ -153,12 +174,15 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let cmd = key.modifiers.contains(KeyModifiers::SUPER);
         let page = self.page as isize;
 
+        // While the Korean input method is on, a key has the letter that it types there.
         match key.code {
             KeyCode::Esc => self.quit = true,
-            KeyCode::Char('c') if ctrl => self.quit = true,
-            KeyCode::Enter => self.jump(),
+            KeyCode::Char('c' | 'ㅊ') if ctrl => self.quit = true,
+            KeyCode::Enter => self.enter(),
+            KeyCode::Char('b' | 'ㅠ') if cmd => self.toggle_bookmark(),
             KeyCode::Tab => {
                 self.switched ^= true;
                 self.scroll = 0;
@@ -169,15 +193,17 @@ impl App {
             KeyCode::PageDown => self.scroll += page,
             KeyCode::Up => self.select(self.selected.saturating_sub(1)),
             KeyCode::Down => self.select(self.selected + 1),
-            KeyCode::Char('p') if ctrl => self.select(self.selected.saturating_sub(1)),
-            KeyCode::Char('n') if ctrl => self.select(self.selected + 1),
-            KeyCode::Char('u') if ctrl => self.edit(String::clear),
-            KeyCode::Char('w') if ctrl => self.edit(delete_word),
+            KeyCode::Char('p' | 'ㅔ') if ctrl => self.select(self.selected.saturating_sub(1)),
+            KeyCode::Char('n' | 'ㅜ') if ctrl => self.select(self.selected + 1),
+            KeyCode::Char('u' | 'ㅕ') if ctrl => self.edit(String::clear),
+            KeyCode::Char('w' | 'ㅈ') if ctrl => self.edit(delete_word),
             KeyCode::Backspace if alt => self.edit(delete_word),
             KeyCode::Backspace => self.edit(|query| {
                 query.pop();
             }),
-            KeyCode::Char(character) if !ctrl && !alt => self.edit(|query| query.push(character)),
+            KeyCode::Char(character) if !ctrl && !alt && !cmd => {
+                self.edit(|query| query.push(character));
+            }
             _ => {}
         }
     }
@@ -185,7 +211,7 @@ impl App {
     fn edit(&mut self, change: impl FnOnce(&mut String)) {
         change(&mut self.query);
         self.search();
-        self.select(0);
+        self.select_first_pane();
     }
 
     /// A click selects a pane, and a click on the selected pane goes to it.
@@ -196,9 +222,12 @@ impl App {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) if over_list => {
                 let index = self.list_offset + usize::from(mouse.row - self.list_area.y);
-                if index == self.selected {
+                if let Some(Item::Bookmarks(_)) = self.items.get(index) {
+                    self.select(index);
+                    self.enter();
+                } else if index == self.selected {
                     self.jump();
-                } else if index < self.found.len() {
+                } else if index < self.items.len() {
                     self.select(index);
                 }
             }
@@ -211,13 +240,56 @@ impl App {
     }
 
     fn select(&mut self, index: usize) {
-        self.selected = index.min(self.found.len().saturating_sub(1));
+        self.selected = index.min(self.items.len().saturating_sub(1));
         self.scroll = 0;
         self.switched = false;
         // Without entries, the error says why.
         if self.entries.is_some() {
             self.error = None;
         }
+    }
+
+    fn select_first_pane(&mut self) {
+        let is_pane = |item: &Item| matches!(item, Item::Pane(_));
+        self.select(self.items.iter().position(is_pane).unwrap_or(0));
+    }
+
+    fn enter(&mut self) {
+        if let Some(Item::Bookmarks(_)) = self.items.get(self.selected) {
+            self.change_bookmarks(|bookmarks| bookmarks.expanded ^= true);
+        } else {
+            self.jump();
+        }
+    }
+
+    fn toggle_bookmark(&mut self) {
+        let Some((entry, found)) = self.selected() else {
+            return;
+        };
+        let id = entry.pane.block_id.clone();
+        let index = found.entry;
+        let browsing = self.is_browsing();
+        self.change_bookmarks(|bookmarks| {
+            if bookmarks.panes.contains(&id) {
+                bookmarks.panes.retain(|pane| *pane != id);
+            } else {
+                bookmarks.panes.insert(0, id);
+            }
+            // The pane stays selected, so it can't be hidden.
+            bookmarks.expanded |= browsing;
+        });
+        self.selected = self.row_of(index).unwrap_or(0);
+    }
+
+    fn change_bookmarks(&mut self, change: impl FnOnce(&mut Bookmarks)) {
+        // Another search can have changed them in the meantime.
+        self.bookmarks = Bookmarks::load();
+        change(&mut self.bookmarks);
+        let saved = self.bookmarks.save();
+        self.error = saved
+            .err()
+            .map(|error| format!("couldn't save the bookmarks: {error:#}"));
+        self.search();
     }
 
     fn jump(&mut self) {
@@ -238,20 +310,12 @@ impl App {
             return;
         };
         self.regex = None;
-        self.found = if self.query.trim().is_empty() {
-            (0..entries.len())
-                .map(|entry| Found {
-                    entry,
-                    letters: Default::default(),
-                    hits: Vec::new(),
-                    old: false,
-                    rank: Default::default(),
-                })
-                .collect()
+        self.items = if self.is_browsing() {
+            browse(entries, &self.bookmarks)
         } else if let Ok(query) = Query::new(&self.query) {
             let found = find(entries, &query);
             self.regex = Some(query.regex);
-            found
+            found.into_iter().map(Item::Pane).collect()
         } else {
             Vec::new()
         };
@@ -261,6 +325,30 @@ impl App {
 fn delete_word(query: &mut String) {
     let kept = query.trim_end().rfind(' ').map_or(0, |space| space + 1);
     query.truncate(kept);
+}
+
+fn browse(entries: &[Entry], bookmarks: &Bookmarks) -> Vec<Item> {
+    let item = |index| {
+        Item::Pane(Found {
+            entry: index,
+            letters: Default::default(),
+            hits: Vec::new(),
+            old: false,
+            rank: Default::default(),
+        })
+    };
+    let index = |id: &String| entries.iter().position(|entry| entry.pane.block_id == *id);
+    let bookmarked: Vec<_> = bookmarks.panes.iter().filter_map(index).collect();
+    let mut items = Vec::new();
+    if !bookmarked.is_empty() {
+        items.push(Item::Bookmarks(bookmarked.len()));
+    }
+    if bookmarks.expanded {
+        items.extend(bookmarked.iter().copied().map(item));
+    }
+    let others = (0..entries.len()).filter(|index| !bookmarked.contains(index));
+    items.extend(others.map(item));
+    items
 }
 
 fn find(entries: &[Entry], query: &Query) -> Vec<Found> {
@@ -292,6 +380,29 @@ mod tests {
 
     use super::*;
 
+    fn entry(title: &str, screen: &str) -> Entry {
+        let pane = Pane {
+            block_id: title.to_owned(),
+            title: title.to_owned(),
+            screen: screen.to_owned(),
+            ..Pane::default()
+        };
+        Entry::new(pane, None)
+    }
+
+    fn titles(app: &App) -> Vec<String> {
+        let entries: Vec<_> = app.entries.iter().flatten().collect();
+        let title = |item: &Item| match item {
+            Item::Bookmarks(count) => format!("{count} bookmarks"),
+            Item::Pane(found) => entries[found.entry].title().to_owned(),
+        };
+        app.items.iter().map(title).collect()
+    }
+
+    fn selected(app: &App) -> Option<&str> {
+        app.selected().map(|(entry, _)| entry.title())
+    }
+
     #[test]
     fn finds_letters_in_parts() {
         let parts = |text: &str| text.nfd().collect::<String>();
@@ -310,20 +421,16 @@ mod tests {
             for query in [query.to_owned(), parts(query)] {
                 app.query.clear();
                 app.handle(Event::Paste(query));
-                assert_eq!(app.found.len(), count, "{}", app.query);
+                assert_eq!(app.items.len(), count, "{}", app.query);
             }
         }
     }
 
     #[test]
     fn lists_the_last_active_first_and_then_the_best_matches() -> Result<()> {
-        let entry = |title: &str, screen: &str, last_visit| {
-            let pane = Pane {
-                title: title.to_owned(),
-                screen: screen.to_owned(),
-                ..Pane::default()
-            };
-            Entry::new(pane, Some(last_visit))
+        let entry = |title: &str, screen: &str, last_visit| Entry {
+            last_active: Some(last_visit),
+            ..entry(title, screen)
         };
         let mut app = App::default();
         app.set_entries(vec![
@@ -332,13 +439,6 @@ mod tests {
             entry("Empty the cart", "", Timestamp::from_second(2)?),
             entry("web", "/cart/page", Timestamp::from_second(3)?),
         ]);
-        let titles = |app: &App| -> Vec<String> {
-            let entries = app.entries.iter().flatten().collect::<Vec<_>>();
-            let found = app.found.iter();
-            found
-                .map(|found| entries[found.entry].title().to_owned())
-                .collect()
-        };
         assert_eq!(
             titles(&app),
             ["cargo test", "web", "Empty the cart", "shop"]
@@ -353,31 +453,47 @@ mod tests {
 
     #[test]
     fn keeps_the_place_of_the_user_when_screens_arrive() {
-        let entry = |title: &str, screen: &str| {
-            let pane = Pane {
-                block_id: title.to_owned(),
-                title: title.to_owned(),
-                screen: screen.to_owned(),
-                ..Pane::default()
-            };
-            Entry::new(pane, None)
-        };
-        let selected = |app: &App| app.selected().map(|(entry, _)| entry.title().to_owned());
         let mut app = App::default();
         let titles = ["cargo test", "shop", "web"];
         app.set_entries(titles.map(|title| entry(title, "")).into());
         app.handle(Event::Paste("cart".to_owned()));
-        assert_eq!(selected(&app).as_deref(), Some("cargo test"));
+        assert_eq!(selected(&app), Some("cargo test"));
 
         // A better match becomes the first, which is still the selected one.
         app.add_screens(vec![entry("web", "GET /cart")]);
-        assert_eq!(selected(&app).as_deref(), Some("web"));
+        assert_eq!(selected(&app), Some("web"));
 
         app.handle(Event::Key(KeyEvent::from(KeyCode::Down)));
         app.handle(Event::Key(KeyEvent::from(KeyCode::Tab)));
         app.add_screens(vec![entry("shop", "/cart/page")]);
-        assert_eq!(selected(&app).as_deref(), Some("cargo test"));
+        assert_eq!(selected(&app), Some("cargo test"));
         assert!(app.selected == 2 && app.switched);
+    }
+
+    #[test]
+    fn lists_bookmarks_in_one_row_unless_it_is_expanded() {
+        let mut app = App {
+            bookmarks: Bookmarks {
+                panes: ["web", "closed", "api"].map(str::to_owned).into(),
+                expanded: false,
+            },
+            ..App::default()
+        };
+        app.set_entries(
+            ["api", "docs", "logs", "web"]
+                .map(|title| entry(title, ""))
+                .into(),
+        );
+        assert_eq!(titles(&app), ["2 bookmarks", "docs", "logs"]);
+        assert_eq!(selected(&app), Some("docs"));
+
+        app.bookmarks.expanded = true;
+        app.search();
+        assert_eq!(titles(&app), ["2 bookmarks", "web", "api", "docs", "logs"]);
+
+        app.handle(Event::Paste("web".to_owned()));
+        assert_eq!(titles(&app), ["web"]);
+        assert_eq!(selected(&app), Some("web"));
     }
 
     #[test]

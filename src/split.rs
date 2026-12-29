@@ -17,7 +17,7 @@ impl Default for Split {
     fn default() -> Self {
         Self {
             width: 0.42,
-            height: 0.3,
+            height: 0.5,
         }
     }
 }

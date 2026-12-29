@@ -105,14 +105,31 @@ impl Rex {
         })
     }
 
-    /// Waits until the list has just these rows, given by how they start.
+    /// Opens the search in a terminal that is tall enough to list several panes.
+    fn open(&self, session: &str) -> Result<String> {
+        self.press(session)?;
+        let search = self.open_search(session)?.context("no search")?;
+        let size = json!({
+            "session_id": session,
+            "block_id": search,
+            "args": { "columns": 80, "rows": 60 },
+        });
+        let resize = "com.superlogical.terminal.resize";
+        self.run(&["api", "call", resize, &size.to_string()])?;
+        Ok(search)
+    }
+
+    /// Waits until the list has just these items, given by how they start.
     fn wait_for_list(&self, session: &str, search: &str, list: &[&str]) -> Result<()> {
         wait_for(&list.join(","), || {
             let screen = self.run(&["capture", "-s", session, "-b", search])?;
             let rows = screen.lines().skip(3);
-            let rows: Vec<_> = rows.take_while(|row| !row.starts_with('╭')).collect();
-            let mut pairs = rows.iter().zip(list);
-            let same = rows.len() == list.len() && pairs.all(|(row, start)| row.starts_with(start));
+            let rows = rows.take_while(|row| !row.starts_with('╭'));
+            // Without the rows below the titles.
+            let items: Vec<_> = rows.filter(|row| row.contains(['▪', '★'])).collect();
+            let mut pairs = items.iter().zip(list);
+            let same =
+                items.len() == list.len() && pairs.all(|(row, start)| row.starts_with(start));
             Ok(same.then_some(()))
         })
     }
@@ -512,9 +529,8 @@ fn lists_unvisited_panes_in_the_order_of_their_sessions() -> Result<()> {
     for label in others {
         rex.session(label, "")?;
     }
-    rex.press(&home)?;
-    let search = rex.open_search(&home)?.context("no search")?;
-    rex.wait_for_text(&home, &search, "6/6")?;
+    let search = rex.open(&home)?;
+    rex.wait_for_list(&home, &search, &[" ▪ "; 6])?;
     let screen = rex.run(&["capture", "-s", &home, "-b", &search])?;
     let rows = screen.lines().filter_map(|line| line.strip_prefix(" ▪ "));
     let listed: Vec<_> = rows.filter_map(|row| row.split(' ').next()).collect();
@@ -532,10 +548,7 @@ fn keeps_bookmarks_until_the_pane_closes() -> Result<()> {
     for label in ["api", "web", "docs"] {
         rex.session(label, "")?;
     }
-    let open = || {
-        rex.press(&home)?;
-        rex.open_search(&home)?.context("no search")
-    };
+    let open = || rex.open(&home);
     let press = |search: &str, keys: &[&str]| {
         rex.run(&[&["send-key", "-s", &home, "-b", search], keys].concat())
     };
@@ -552,7 +565,7 @@ fn keeps_bookmarks_until_the_pane_closes() -> Result<()> {
     send(&search, &korean_cmd_b)?;
     wait_for_list(&search, &[" ★ web"])?;
     send(&search, &korean_ctrl_u)?;
-    let collapsed = [" ▸ Bookmarks  1", " ▪ home", " ▪ api", " ▪ docs"];
+    let collapsed = [" ★ Bookmarks ▸", " ▪ home", " ▪ api", " ▪ docs"];
     wait_for_list(&search, &collapsed)?;
     rex.press(&home)?;
 
@@ -560,7 +573,7 @@ fn keeps_bookmarks_until_the_pane_closes() -> Result<()> {
     wait_for_list(&search, &collapsed)?;
     press(&search, &["down", "cmd+b"])?;
     let both = [
-        " ▾ Bookmarks  2",
+        " ★ Bookmarks ▾",
         "   ▪ api",
         "   ▪ web",
         " ▪ home",
@@ -568,13 +581,7 @@ fn keeps_bookmarks_until_the_pane_closes() -> Result<()> {
     ];
     wait_for_list(&search, &both)?;
     press(&search, &["cmd+b"])?;
-    let web = [
-        " ▾ Bookmarks  1",
-        "   ▪ web",
-        " ▪ home",
-        " ▪ api",
-        " ▪ docs",
-    ];
+    let web = [" ★ Bookmarks ▾", "   ▪ web", " ▪ home", " ▪ api", " ▪ docs"];
     wait_for_list(&search, &web)?;
     // The same pane is still selected.
     press(&search, &["cmd+b"])?;
@@ -583,10 +590,10 @@ fn keeps_bookmarks_until_the_pane_closes() -> Result<()> {
 
     rex.run(&["session", "kill", "web"])?;
     let search = open()?;
-    let api = [" ▾ Bookmarks  1", "   ▪ api", " ▪ home", " ▪ docs"];
+    let api = [" ★ Bookmarks ▾", "   ▪ api", " ▪ home", " ▪ docs"];
     wait_for_list(&search, &api)?;
     send(&search, "\u{1b}[<0;9;4M")?;
-    wait_for_list(&search, &[" ▸ Bookmarks  1", " ▪ home", " ▪ docs"])?;
+    wait_for_list(&search, &[" ★ Bookmarks ▸", " ▪ home", " ▪ docs"])?;
     press(&search, &["enter"])?;
     wait_for_list(&search, &api)
 }
@@ -599,15 +606,12 @@ fn keeps_the_size_that_the_list_is_dragged_to() -> Result<()> {
     for label in ["api", "web", "docs"] {
         rex.session(label, "")?;
     }
-    let open = || {
-        rex.press(&home)?;
-        rex.open_search(&home)?.context("no search")
-    };
+    let open = || rex.open(&home);
 
     let search = open()?;
     rex.wait_for_list(&home, &search, &[" ▪ home", " ▪ api", " ▪ web", " ▪ docs"])?;
-    // Presses the divider under the list, moves it up by two rows and lets go.
-    let drag = "\u{1b}[<0;9;8M\u{1b}[<32;9;6M\u{1b}[<0;9;6m";
+    // Presses the divider under the list, moves it up by two panes and lets go.
+    let drag = "\u{1b}[<0;9;12M\u{1b}[<32;9;8M\u{1b}[<0;9;8m";
     rex.run(&["send", "-s", &home, "-b", &search, drag])?;
     let shorter = [" ▪ home", " ▪ api"];
     rex.wait_for_list(&home, &search, &shorter)?;
@@ -624,10 +628,10 @@ fn goes_to_the_pane_that_is_clicked_twice() -> Result<()> {
     let api = rex.session("api", "redis")?;
     let home = rex.session("home", "redis")?;
     let search = rex.search_from_app(&home, true)?;
-    // The pane that was in front is first, so the other one is in the fifth row.
+    // The pane that was in front is first, so the other one is in the sixth row.
     rex.query(&home, &search, "redis", "2/2")?;
     for _ in 0..2 {
-        rex.run(&["send", "-s", &home, "-b", &search, "\u{1b}[<0;9;5M"])?;
+        rex.run(&["send", "-s", &home, "-b", &search, "\u{1b}[<0;9;6M"])?;
     }
     wait_for("the app", || {
         let asked = fs::read_to_string(rex.root.path().join("app.log"))?;

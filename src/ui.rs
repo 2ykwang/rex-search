@@ -12,10 +12,10 @@ use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Entry, Found, Item};
+use crate::app::{App, Entry, Found, ITEM_ROWS, Item};
 use crate::rex::{State, Status};
 use crate::screen;
-use crate::search::{self, MAX_HITS};
+use crate::search;
 
 // These can be read on the backgrounds of dark and light themes. The colors of a
 // theme often can't be on its own background.
@@ -39,7 +39,6 @@ const SIDE_BY_SIDE_WIDTH: u16 = 110;
 const MIN_WIDTH: u16 = 40;
 /// Enough for the border and the header of the preview, and a row of the pane.
 const MIN_PREVIEW_HEIGHT: u16 = 6;
-const STATUS_WIDTH: usize = 7;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let footer = footer(app, frame.area().width as usize);
@@ -54,13 +53,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let portrait = body.width < body.height * 2;
     let [list, preview] = if portrait || body.width < SIDE_BY_SIDE_WIDTH {
         let room = body.height.saturating_sub(MIN_PREVIEW_HEIGHT);
-        let most = part(body.height, app.split.height).min(room).max(1);
-        let rows = (app.items.len() as u16).clamp(1, most);
+        let most = part(body.height, app.split.height).min(room) / ITEM_ROWS;
+        let rows = (app.items.len() as u16).min(most).max(1) * ITEM_ROWS;
         Layout::vertical([Constraint::Length(rows), Constraint::Fill(1)]).areas(body)
     } else {
         let columns = part(body.width, app.split.width).clamp(MIN_WIDTH, body.width - MIN_WIDTH);
         Layout::horizontal([Constraint::Length(columns), Constraint::Fill(1)]).areas(body)
     };
+    app.list_area = list;
+    app.preview_area = preview;
 
     draw_input(frame, app, input);
     draw_list(frame, app, list);
@@ -116,76 +117,72 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let entries = app.entries.as_deref().unwrap_or_default();
     let items = app.items.iter().enumerate().map(|(index, item)| {
-        let mut line = match item {
-            Item::Bookmarks(count) => bookmarks_line(*count, app.bookmarks.expanded),
+        let mut lines = match item {
+            Item::Bookmarks(count) => bookmarks_lines(*count, app.bookmarks.expanded),
             Item::Pane(found) => {
                 let entry = &entries[found.entry];
-                list_line(entry, found, mark(app, entry), area.width as usize)
+                pane_lines(app, entry, found, area.width as usize)
             }
         };
         if index != app.selected {
-            return ListItem::new(line);
+            return ListItem::new(lines);
         }
         // Other colors are hard to read on this background.
-        for span in line.spans.iter_mut().filter(|span| span.style.bg.is_none()) {
+        let spans = lines.iter_mut().flat_map(|line| &mut line.spans);
+        for span in spans.filter(|span| span.style.bg.is_none()) {
             span.style.fg = None;
         }
-        ListItem::new(line).style(SELECTED)
+        ListItem::new(lines).style(SELECTED)
     });
     let mut state = ListState::default()
         .with_offset(app.list_offset)
         .with_selected(Some(app.selected));
     frame.render_stateful_widget(List::new(items), area, &mut state);
     app.list_offset = state.offset();
-    app.list_area = area;
 }
 
-fn bookmarks_line(count: usize, expanded: bool) -> Line<'static> {
-    let arrow = if expanded { " ▾ " } else { " ▸ " };
-    Line::from(vec![
-        arrow.fg(GRAY),
-        "Bookmarks".bold(),
-        format!("  {count}").fg(GRAY),
-    ])
+fn bookmarks_lines(count: usize, expanded: bool) -> Vec<Line<'static>> {
+    let arrow = if expanded { " ▾" } else { " ▸" };
+    let panes = if count == 1 { "pane" } else { "panes" };
+    vec![
+        Line::from(vec![" ★ ".fg(GRAY), "Bookmarks".bold(), arrow.fg(GRAY)]),
+        Line::from(format!("   {count} {panes}").fg(GRAY)),
+    ]
 }
 
-fn list_line(entry: &Entry, found: &Found, mark: Span<'static>, width: usize) -> Line<'static> {
-    let count = match found.hits.len() {
-        0 => String::new(),
-        MAX_HITS => format!("{MAX_HITS}+"),
-        count => count.to_string(),
-    };
-    let status = entry
-        .pane
-        .status
-        .as_ref()
-        .map(status_label)
-        .unwrap_or_default();
-    let status_gap = " ".repeat(STATUS_WIDTH.saturating_sub(status.width()));
-    let program = truncate(entry.program(), 7);
-    let right = format!(" {program:<7}{count:>5}  {status_gap}");
-
-    let room = width.saturating_sub(mark.width() + right.width() + status.width() + 1);
+fn pane_lines(app: &App, entry: &Entry, found: &Found, width: usize) -> Vec<Line<'static>> {
+    let status = entry.pane.status.as_ref().map(status_label);
+    let status = status.unwrap_or_default();
     let [title_letters, session_letters] = &found.letters;
-    let mut names = name_spans(entry.title(), title_letters, room, Style::new().bold());
-    let title_width = names.iter().map(Span::width).sum::<usize>();
-    let session = &entry.pane.session_label;
-    if entry.title() != session && room > title_width + 2 {
-        names.push("  ".into());
-        names.extend(name_spans(
-            session,
-            session_letters,
-            room - title_width - 2,
-            GRAY.into(),
-        ));
-    }
-    let names_width = names.iter().map(Span::width).sum();
-    let gap = " ".repeat(room.saturating_sub(names_width));
 
-    let mut spans = vec![mark];
-    spans.append(&mut names);
-    spans.extend([gap.into(), right.fg(GRAY), status, " ".into()]);
-    Line::from(spans)
+    let mut title = Line::from(mark(app, entry));
+    let indent = title.width();
+    // Two spaces before the status, and one at the edge.
+    let room = width.saturating_sub(indent + status.width() + 3);
+    let bold = Style::new().bold();
+    title.extend(name_spans(entry.title(), title_letters, room, bold));
+    let gap = " ".repeat(width.saturating_sub(title.width() + status.width() + 1));
+    title.extend([gap.into(), status, " ".into()]);
+
+    let mut place = Line::from(" ".repeat(indent));
+    let room = width.saturating_sub(indent + 1);
+    place.extend(place_spans(entry, session_letters, room));
+    vec![title, place]
+}
+
+/// The session of a pane, unless the title is the same, and its program.
+fn place_spans(entry: &Entry, session_letters: &[usize], width: usize) -> Vec<Span<'static>> {
+    let session = &entry.pane.session_label;
+    let program = entry.program();
+    let gray = GRAY.into();
+    if entry.title() == session {
+        name_spans(program, &[], width, gray)
+    } else if program.is_empty() {
+        name_spans(session, session_letters, width, gray)
+    } else {
+        let place = format!("{session} - {program}");
+        name_spans(&place, session_letters, width, gray)
+    }
 }
 
 /// Cuts a name to the width and highlights the letters that matched.
@@ -220,7 +217,7 @@ fn mark(app: &App, entry: &Entry) -> Span<'static> {
     if !app.is_bookmarked(entry) {
         mark
     } else if app.is_browsing() {
-        // Below the row that stands for the bookmarks.
+        // Indented under the item that stands for the bookmarks.
         Span::styled(format!("  {}", mark.content), mark.style)
     } else {
         Span::styled(" ★ ", mark.style)
@@ -247,7 +244,6 @@ fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    app.preview_area = area;
 
     let Some((entry, found)) = app.selected() else {
         return;
@@ -642,6 +638,15 @@ mod tests {
         Ok(terminal.backend().to_string())
     }
 
+    fn mouse(kind: MouseEventKind, at: Position) -> Event {
+        Event::Mouse(MouseEvent {
+            kind,
+            column: at.x,
+            row: at.y,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
     #[test]
     fn uses_colors_that_can_be_read_in_dark_and_light_themes() {
         let linear =
@@ -685,10 +690,46 @@ mod tests {
             let screen = screen(&mut app(""), width, 40)?;
             Ok(screen
                 .lines()
-                .any(|line| line.contains("claude") && line.contains('╭')))
+                .any(|line| line.contains("Fix the timeout") && line.contains('╭')))
         };
         assert!(beside(160)?);
         assert!(!beside(80)?);
+        Ok(())
+    }
+
+    #[test]
+    fn puts_the_session_and_the_program_below_the_title() -> Result<()> {
+        for width in [80, 120] {
+            let screen = screen(&mut app(""), width, 40)?;
+            let rows: Vec<_> = screen.lines().skip(3).take(2).collect();
+            assert!(rows[0].starts_with("\" ✻ Fix the timeout  "), "{rows:?}");
+            assert!(rows[1].starts_with("\"   세션 api - claude  "), "{rows:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn selects_the_pane_that_is_drawn_where_the_click_is() -> Result<()> {
+        let pane = |id: usize| Pane {
+            block_id: id.to_string(),
+            ..Pane::default()
+        };
+        let mut app = App::default();
+        app.bookmarks.panes = vec!["0".to_owned()];
+        app.bookmarks.expanded = true;
+        app.set_entries((0..9).map(|id| Entry::new(pane(id), None)).collect());
+        let mut click = |width, height, row| -> Result<usize> {
+            screen(&mut app, width, height)?;
+            let place = Position::new(1, app.list_area.y + row);
+            app.handle(mouse(MouseEventKind::Down(MouseButton::Left), place));
+            Ok(app.selected)
+        };
+        // The bookmarks have two rows too.
+        assert_eq!(click(150, 40, 5)?, 2);
+        assert_eq!(click(150, 40, 6)?, 3);
+        assert_eq!(click(150, 40, 2)?, 1);
+        // There is no room for the next pane in the last row.
+        assert_eq!(click(150, 11, 6)?, 1);
         Ok(())
     }
 
@@ -728,9 +769,9 @@ mod tests {
         let mut shows = |keys: &[(KeyCode, KeyModifiers)], line| -> Result<bool> {
             for &(code, modifiers) in keys {
                 app.handle(Event::Key(KeyEvent::new(code, modifiers)));
-                screen(&mut app, 80, 24)?;
+                screen(&mut app, 80, 25)?;
             }
-            Ok(screen(&mut app, 80, 24)?.contains(line))
+            Ok(screen(&mut app, 80, 25)?.contains(line))
         };
         let up = (KeyCode::Up, KeyModifiers::SHIFT);
         let down = (KeyCode::Down, KeyModifiers::SHIFT);
@@ -754,14 +795,6 @@ mod tests {
         let entry = |_| Entry::new(Pane::default(), None);
         let mut app = App::default();
         app.set_entries((0..50).map(entry).collect());
-        let mouse = |kind, Position { x, y }| {
-            Event::Mouse(MouseEvent {
-                kind,
-                column: x,
-                row: y,
-                modifiers: KeyModifiers::NONE,
-            })
-        };
         let mut drag = |width, height, to| -> Result<Rect> {
             screen(&mut app, width, height)?;
             let divider = app.divider().as_position();
@@ -773,6 +806,8 @@ mod tests {
         assert_eq!(drag(150, 40, Position::new(90, 20))?.x, 90);
         assert_eq!(drag(150, 40, Position::new(3, 20))?.x, MIN_WIDTH);
         assert_eq!(drag(80, 40, Position::new(20, 25))?.y, 25);
+        // The list has no room for a part of an item.
+        assert_eq!(drag(80, 40, Position::new(20, 26))?.y, 25);
         let preview = drag(80, 40, Position::new(20, 39))?;
         assert_eq!(preview.height, MIN_PREVIEW_HEIGHT);
         Ok(())

@@ -8,7 +8,7 @@ use regex::{Regex, RegexBuilder};
 use crate::screen::Line;
 
 /// The most matching lines to keep per pane, counted from the newest.
-pub const MAX_HITS: usize = 500;
+const MAX_HITS: usize = 500;
 /// The lines to show before and after a match.
 const CONTEXT_LINES: usize = 3;
 /// What nucleo-matcher gives a matching letter, before bonuses and penalties.

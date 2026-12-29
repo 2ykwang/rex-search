@@ -75,7 +75,10 @@ pub struct Found {
     rank: (Reverse<usize>, u32),
 }
 
-/// A row of the list.
+/// How many rows an item in the list takes.
+pub const ITEM_ROWS: u16 = 2;
+
+/// An item in the list.
 pub enum Item {
     /// Stands for this many panes, which come after it when it is expanded.
     Bookmarks(usize),
@@ -95,7 +98,7 @@ pub struct App {
     /// Whether to preview the screen instead of the excerpts, or the other way
     /// around, for the selected pane.
     pub switched: bool,
-    /// Where the list was last drawn, and the first row it showed.
+    /// Where the list was last drawn, and the first item it showed.
     pub list_area: Rect,
     pub list_offset: usize,
     pub preview_area: Rect,
@@ -130,7 +133,7 @@ impl App {
 
         let before = self.selected().map(|(_, found)| found.entry);
         self.search();
-        let now = before.and_then(|entry| self.row_of(entry));
+        let now = before.and_then(|entry| self.item_of(entry));
         if self.selected > 0 {
             // Stay on the pane that the user went to.
             self.selected = now.unwrap_or(0);
@@ -146,7 +149,7 @@ impl App {
         Some((&self.entries.as_ref()?[found.entry], found))
     }
 
-    fn row_of(&self, entry: usize) -> Option<usize> {
+    fn item_of(&self, entry: usize) -> Option<usize> {
         let mut items = self.items.iter();
         items.position(|item| matches!(item, Item::Pane(found) if found.entry == entry))
     }
@@ -233,13 +236,15 @@ impl App {
                 self.split.save();
             }
             MouseEventKind::Down(MouseButton::Left) if over_list => {
-                let index = self.list_offset + usize::from(mouse.row - self.list_area.y);
-                if let Some(Item::Bookmarks(_)) = self.items.get(index) {
+                let Some(index) = self.item_at(position.y) else {
+                    return;
+                };
+                if let Item::Bookmarks(_) = self.items[index] {
                     self.select(index);
                     self.enter();
                 } else if index == self.selected {
                     self.jump();
-                } else if index < self.items.len() {
+                } else {
                     self.select(index);
                 }
             }
@@ -249,6 +254,14 @@ impl App {
             MouseEventKind::ScrollDown => self.scroll += SCROLL_LINES,
             _ => {}
         }
+    }
+
+    fn item_at(&self, row: u16) -> Option<usize> {
+        let place = (row - self.list_area.y) / ITEM_ROWS;
+        let index = self.list_offset + usize::from(place);
+        // The list leaves out an item that doesn't fit at its end.
+        let shown = place < self.list_area.height / ITEM_ROWS && index < self.items.len();
+        shown.then_some(index)
     }
 
     /// Whether the preview is under the list instead of beside it.
@@ -316,7 +329,7 @@ impl App {
             // The pane stays selected, so it can't be hidden.
             bookmarks.expanded |= browsing;
         });
-        self.selected = self.row_of(index).unwrap_or(0);
+        self.selected = self.item_of(index).unwrap_or(0);
     }
 
     fn change_bookmarks(&mut self, change: impl FnOnce(&mut Bookmarks)) {
@@ -509,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_bookmarks_in_one_row_unless_it_is_expanded() {
+    fn lists_bookmarks_as_one_item_unless_it_is_expanded() {
         let mut app = App {
             bookmarks: Bookmarks {
                 panes: ["web", "closed", "api"].map(str::to_owned).into(),
@@ -552,7 +565,8 @@ mod tests {
     fn moves_through_the_list() {
         let mut app = App::default();
         app.set_entries((0..3).map(|_| Entry::new(Pane::default(), None)).collect());
-        app.list_area = Rect::new(0, 3, 80, 3);
+        app.list_area = Rect::new(0, 3, 80, 6);
+        app.preview_area = Rect::new(0, 9, 80, 12);
         let mut select = |event| {
             app.handle(event);
             app.selected
@@ -573,15 +587,15 @@ mod tests {
             })
         };
         let click = MouseEventKind::Down(MouseButton::Left);
-        assert_eq!(select(mouse(click, 5)), 2);
+        assert_eq!(select(mouse(click, 7)), 2);
         assert_eq!(select(mouse(click, 3)), 0);
-        assert_eq!(select(mouse(click, 6)), 0);
+        assert_eq!(select(mouse(click, 9)), 0);
         assert_eq!(select(mouse(MouseEventKind::ScrollDown, 4)), 1);
         assert_eq!(select(mouse(MouseEventKind::ScrollUp, 4)), 0);
         assert_eq!(select(mouse(MouseEventKind::ScrollDown, 10)), 0);
         assert_eq!(app.scroll, SCROLL_LINES);
         app.list_offset = 1;
-        app.handle(mouse(click, 4));
+        app.handle(mouse(click, 5));
         assert_eq!(app.selected, 2);
 
         app.handle(key(KeyCode::Tab));
